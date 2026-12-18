@@ -1,0 +1,321 @@
+---
+title: "Summary of the complaints"
+output: word_document
+date: "`r format(Sys.time(), '%d %B %Y')`"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message=FALSE, warning=FALSE, comment='')
+library(dplyr)
+library(stringr)
+library(tidyr)
+library(janitor)
+library(season) # adjust monthly denominator
+library(flextable)
+library(ggplot2)
+library(scales) # for year/month in plot
+library(ggupset) # to plot combination of databases
+g.theme = theme_bw() + theme(panel.grid.minor = element_blank())
+source('R/nice_rename.R') # for nice renaming of types
+
+# from 1_categorise_complaints.R
+load('data/1_categorised_by_gpt.RData')
+#llm_answers = rename(llm_answers, 'form_type' = 'type') # change this variable as it's not about the complaint type
+data = llm_answers # simple rename
+# percent removed by information officer
+N = nrow(data) + nrow(empty)
+n_removed = nrow(empty)
+remove_percent = round(1000*n_removed/N)/100
+
+# number of complaints according to Council
+council = 4500
+```
+
+
+The data provided by Council had `r N` complaints.
+There were `r nrow(empty)` complaints that were removed by the information officer (`r remove_percent`%).
+The total number of complaints analysed are therefore `r nrow(data)`.
+
+## Complaint categorisation
+
+The complaints were categorised using `r model_details$company` `r model_details$llm_model` with the temperature set to `r model_details$temperature` on `r model_details$date`.
+
+The table below shows the raw frequencies for all nine complaint types. The denominator for all percentages was `r nrow(data)`. The nine types are not mutually exclusive as some complaints cover two categories. The table also shows the number of complaints that were categorised as serious and repeated. 
+
+```{r categorisation}
+long = select(data, id, date_created, starts_with('type'), 'serious', 'repeated') %>%
+  pivot_longer(-c(id, date_created)) 
+freqs = group_by(long, name) %>%
+  summarise(N = n(), n = sum(value)) %>%
+  ungroup() %>%
+  mutate(complaint = nice_rename(name)) %>%
+  mutate(p = round(100*n/N),
+         stat = paste(n, ' (', p, '%)', sep='')) %>%
+  select(complaint, stat) %>%
+  rename('N (%)' = 'stat')
+ftab = flextable(freqs) %>%
+  theme_box() %>%
+  autofit()
+ftab
+```
+
+## Complaint types by serious
+
+```{r categorisation_serious}
+# make counts for serious and all
+long1 = filter(data, serious == TRUE) %>%
+  select(id, date_created, starts_with('type')) %>%
+  pivot_longer(-c(id, date_created)) 
+long2 = filter(data, serious == FALSE) %>%
+  select(id, date_created, starts_with('type')) %>%
+  pivot_longer(-c(id, date_created)) 
+freqs1 = group_by(long1, name) %>%
+  summarise(n = sum(value)) %>%
+  ungroup()
+freqs2 = group_by(long2, name) %>%
+  summarise(n = sum(value)) %>%
+  ungroup()
+table = full_join(freqs1, freqs2, by='name') %>%
+  mutate(complaint = nice_rename(name)) %>%
+  mutate(p.x = round(100*n.x/(n.x+n.y)),
+         p.y = round(100*n.y/(n.x+n.y)),
+         stat1 = paste(n.x, ' (', p.x, '%)', sep=''),
+         stat2 = paste(n.y, ' (', p.y, '%)', sep='')) %>%
+  select(complaint, stat1, stat2) %>%
+  rename('Serious\nN (%)' = 'stat1',
+         'Not serious\nN (%)' = 'stat2')
+ftab = flextable(table) %>%
+  theme_box() %>%
+  autofit()
+ftab
+```
+
+The percentages are the row percentages within each complaint type. The highest percentages of serious complaints were for types 1, 4 and 7.
+
+#### Potential number of total complaints
+
+```{r counts}
+# counts 
+type13 = filter(data, type1|type3) %>% nrow() + n_removed
+type1345 = filter(data, type1|type3|type4|type5) %>% nrow() + n_removed
+type13s = filter(data, (type1|type3) & serious) %>% nrow() + n_removed
+type1345s = filter(data, (type1|type3|type4|type5) & serious) %>% nrow() + n_removed
+# without repeated
+type13r = filter(data, (type1|type3) & !repeated) %>% nrow() + n_removed
+type1345r = filter(data, (type1|type3|type4|type5) & !repeated) %>% nrow() + n_removed
+```
+
+The total number of complaints about people experiencing homelessness depends on interpretation. 
+
+The most conservative number combines types 1 and 3, as these are both clearly related to people experiencing homelessness. We also assume that any complaint that was removed by the information officer is serious and related to homelessness. This total is `r type13` complaints of which `r type13s` were classed as serious. 
+
+The largest interpretation is to include types 1, 3, 4 and 5, which assumes that any complaint about camping is related to people experiencing homelessness. This total is `r type1345` complaints of which `r type1345s` were classed as serious. 
+
+If we remove repeated complaints, the totals are `r type13r` complaints for types 1 and 3, and `r type1345r` for types 1, 3, 4 and 5.
+
+The number of complaints quoted by the Council was `r council`.
+
+## Confidence intervals and p-values
+
+We cannot calculate confidence intervals or p-values for the numbers because the data are a census; the complaint data we received are the complete target population and there is no sampling. 
+
+We could add some uncertainty to our estimates to capture model uncertainty, which would be the misclassification in the LLM. 
+
+## Complaint combinations
+
+```{r upset_make, include = FALSE}
+for_plot = filter(long, !name %in% c('repeated','serious'), value == TRUE) %>%
+  mutate(nice = nice_rename(name)) %>%
+  group_by(id) %>%
+  summarize(sets = list(nice), .groups = "drop")
+
+# plot
+uplot = ggplot(for_plot, aes(x = sets)) +
+  geom_bar(aes(y = after_stat(count)), fill = "indianred3") +
+  g.theme +
+#  geom_text(stat = "count", aes(label = after_stat(count)), vjust =0) + # add text
+  scale_y_continuous(expand = 0)+
+  scale_x_discrete(expand = 0)+
+  xlab(NULL) +
+  ylab("Number of complaints") +
+  scale_x_upset(n_intersections = 15) +
+  theme_combmatrix(combmatrix.panel.line.size = 0) # remove vertical intersection lines
+```
+
+```{r upset, fig.dpi=500, fig.width=7}
+# separate to avoid warning
+uplot
+# export
+ggsave(filename = 'figures/3_upset.jpg', plot = uplot, width = 5.2, height =4.7, units='in', dpi=400)
+```
+
+The upset plot above shows the most common combinations of complaint types. We restricted the plot to the 15 most common combinations. 
+The most common complaint was type 1 and the most common combination was types 1 and 4.
+
+## Complaint dates
+
+```{r bar_dates}
+# number that mention cyclone
+pattern = 'alfred|cyclone|\\btc\\b' # tc for tropical cyclone
+n_cyclone = filter(data, str_detect(tolower(text), pattern)) %>% nrow()
+#
+ggplot(data, aes(x = date_created)) +
+  # Use geom_histogram and define binwidth by calendar intervals
+  geom_histogram(binwidth = 30, fill = "steelblue", color = "white") + 
+  # Format the x-axis to show month and year
+  scale_x_date(
+    date_breaks = "2 months",     # Frequency of the gridline ticks
+    date_labels = "%b %Y"         # Format: 'Jan 2025' (%b = short month, %Y = 4-digit year)
+  ) +
+  # Clean up labels and apply a style
+  labs(
+    x = NULL,
+    y = "Number of complaints"
+  ) +
+  theme_minimal() +
+  theme(panel.grid.minor = element_blank(),
+        axis.text.x = element_text(angle = 45, hjust = 1))
+# for text
+early_date = format(min(data$date_created), '%d-%b-%Y')
+late_date = format(max(data$date_created), '%d-%b-%Y')
+years = (max(data$date_created) - min(data$date_created)) / 365.25
+years = round(years*10)/10
+# complaints per week
+mean_per_week = round(7*nrow(data)/as.numeric(max(data$date_created) - min(data$date_created)))
+```
+
+The bar chart shows the number of complaints by year and month. The largest number of complaints was in February 2025.
+Cyclone Alfred hit Brisbane in February 2025 and there are `r n_cyclone` complaints that mention 'cyclone' or 'Alfred' or "TC" (for tropical cyclone). 
+
+The earliest date was `r early_date` and the latest date was `r late_date` (`r years` years).  The mean number of complaints per week is `r mean_per_week`. 
+
+## Complaint dates by type
+
+```{r line_dates, fig.width=8,fig.height=8}
+#
+for_plot = mutate(long, 
+                  month = as.numeric(format(date_created, '%m')),
+                  year = as.numeric(format(date_created, '%Y')),
+                  month_year = year + (month-1)/12) %>%
+  group_by(month_year, name) %>%
+  summarise(count = sum(value)) %>%
+  ungroup() %>%
+  filter(!name %in% c('type2','type9')) %>% # remove unrelated rubbish and other due to smaller numbers
+  mutate(complaint = nice_rename(name))
+# adjust for uneven days
+adjust = data.frame(days = seq(min(long$date_created), max(long$date_created), 1)) %>%
+  mutate(month = as.numeric(format(days, '%m')),
+         year = as.numeric(format(days, '%Y')),
+         month_year = year + (month-1)/12) %>%
+  group_by(month_year) %>%
+  summarise(N = n())
+# adjusted counts
+for_plot_adjusted = left_join(for_plot, adjust, by='month_year') %>%
+  mutate(adjust = 30*(count / N)) # to 30 day month
+
+#
+ggplot(for_plot_adjusted, aes(x = month_year, y = adjust, col=factor(complaint))) +
+  geom_line(linewidth=1.1)+
+  scale_y_continuous(expand=c(0,0))+
+  scale_x_continuous(
+    breaks = seq(2024, 2025.5, by=0.5),
+    labels = c('Jan 2024','Jul 2024','Jan 2025','Jul 2025')
+  ) +
+  # Clean up labels and apply a style
+  labs(
+    x = NULL,
+    y = "Number of complaints"
+  ) +
+  facet_wrap(~complaint)+
+  theme_minimal() +
+  theme(legend.position = 'none',
+        panel.grid.minor = element_blank(),
+        axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+This plot shows the complaints by type over time. The counts are grouped by month and year and adjust for the differing number of days in the month (e.g., February vs July). We removed the two categories with the smallest number, types 2 and 9.
+
+## Councillor request
+
+```{r}
+tab = tabyl(data, councillor_request) %>%
+  adorn_totals() %>%
+  mutate(percent = round(percent*1000)/10) 
+names(tab)[1] = 'Councillor request'
+ftab = flextable(tab) %>%
+  theme_box() %>%
+  autofit()
+ftab
+```
+
+Some complaints included the information that it had come from a councillor request or other member of Council staff. The table above shows the number and percent. 
+
+## Issue
+
+The data from Council included a short description of the issue. Issues with 10 or fewer occasions were changed to "Other".
+
+```{r}
+to_other = group_by(data, issue) %>%
+  tally() %>%
+  filter(n < 10) %>%
+  pull(issue) %>%
+  paste(collapse = '|')
+data = mutate(data, issuex = case_when(
+  str_detect(issue, to_other) ~ 'Other',
+  issue == '' ~ 'Missing',
+  TRUE ~ issue)
+)
+tab = tabyl(data, issuex) %>%
+  arrange(desc(n)) %>%
+  adorn_totals() %>%
+  mutate(percent = round(percent*100)) 
+names(tab)[1] = 'Issue'
+ftab = flextable(tab) %>%
+  theme_box() %>%
+  autofit()
+ftab
+```
+
+## Number of words
+
+The table shows three summary statistics on the number of words per complaint (first quartile, median and third quartile). 
+
+```{r number_of_words}
+stats = summarise(data, 
+            N = n(),
+            q1 = quantile(n_words, 0.25, na.rm=TRUE),
+            q2 = quantile(n_words, 0.5, na.rm=TRUE),
+            q3 = quantile(n_words, 0.75, na.rm=TRUE))
+ftab = flextable(stats) %>%
+  add_header(N='', q1='Quartile', q2='Quartile', q3='Quartile') %>%
+  merge_h(part='header') %>%
+  theme_box() %>%
+  autofit()
+ftab
+```
+
+
+## Correlation between complaint types
+
+```{r corr}
+library(ggcorrplot) # for correlation matrix
+for_corr = select(data, starts_with('type'), 'serious', 'repeated')
+corr = cor(for_corr)
+nice_names = c(paste('Type', 1:9),'Serious','Repeat')
+colnames(corr) = row.names(corr) = nice_names # rename
+# plot
+diag(corr) = NA # blank diagonals
+ggcorrplot(corr) 
+# for text around strongest correlation
+max.corr = max(corr[lower.tri(corr, diag=FALSE)])
+vars = which(corr==max.corr, arr.ind = T)
+min.corr = min(corr[lower.tri(corr, diag=FALSE)])
+vars_min = which(corr==min.corr, arr.ind = T)
+```
+
+The plot uses the complaint types categorised by the LLM. 
+It shows the observed correlation between the 9 complaint types and the serious categorisation. Correlations for two variables range from -1 if they are perfectly negatively associated, to 0 if there is no association, to +1 if they are perfectly positively associated.
+
+The strongest positive correlation is `r round(max.corr,2)` between "`r row.names(vars)[1]`" and "`r row.names(vars)[2]`". 
+The strongest negative correlation is `r round(min.corr,2)` between "`r row.names(vars_min)[1]`" and "`r row.names(vars_min)[2]`".  This negative correlation is because we told the model that types 4 and 5 were mutually exclusive. These types were about camping and long-stay camping. 
+

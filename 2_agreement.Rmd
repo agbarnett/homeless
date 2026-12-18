@@ -1,0 +1,297 @@
+---
+title: "Agreement between two human raters and two AI models (copilot and GPT). Second assessment."
+output: word_document
+date: "`r format(Sys.time(), '%d %B %Y')`"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warnings=FALSE, comment='')
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(janitor)
+library(flextable)
+library(ggplot2)
+library(paletteer) # for colours
+library(irrCAC) # for Gwet
+source('R/rater_agree.R')
+
+# read the text of the random sample of complaints
+complaint_text = read_excel('checks/1_check_agreement_v2.xlsx') %>%
+  clean_names() %>%
+  select(id, issue, text) %>%
+  mutate(id = as.character(id))
+
+# copilot results, asked on 18 September 2026 (v1) and 9 November 2026 (v2)
+copilot = read_excel('checks/1_check_agreement_v2_copilot.xlsx') %>%
+  clean_names() %>%
+  mutate(across(everything(), tolower)) %>%
+  mutate(id = as.numeric(id))
+
+# GPT results, asked on 9 November 2026 (v2) (see 1_categorise_complaints.R)
+make.yesno = function(inlogical){
+  y = case_when(
+    inlogical == TRUE ~ 'yes',
+    inlogical == FALSE ~ 'no'
+  )
+  return(y)
+}
+load('checks/2_agreement_checks_gpt.RData')
+gpt = llm_answers
+gpt = mutate_at(gpt, vars(matches('type'),'serious'), make.yesno) %>%
+  select('id', starts_with('type'), 'serious')
+
+# Katherine done on 24 Sep 2026 (v1); 10 Nov 2026 (v2)
+katherine = read_excel('checks/1_check_agreement_v2_katherine.xlsx', col_types = 'text') %>% 
+  clean_names() %>%
+  select(-issue, -text) %>% # not needed
+  replace_na(list(
+    type1 = 'no',
+    type2 = 'no',
+    type3 = 'no',
+    type4 = 'no',
+    type5 = 'no',
+    type6 = 'no',
+    type7 = 'no',
+    type8 = 'no',
+    type9 = 'no'
+  )) %>%
+  mutate(across(everything(), tolower)) %>%
+  mutate(id = as.numeric(id)) 
+
+
+# Adrian done on 18 September 2026 (v1); 9 November 2026 (v2)
+adrian = read_excel('checks/1_check_agreement_v2_adrian.xlsx', col_types = 'text') %>%
+  clean_names() %>%
+  select(-issue, -text) %>% # not needed
+  replace_na(list(
+    type1 = 'no',
+    type2 = 'no',
+    type3 = 'no',
+    type4 = 'no',
+    type5 = 'no',
+    type6 = 'no',
+    type7 = 'no',
+    type8 = 'no',
+    type9 = 'no'
+  )) %>%
+  mutate(across(everything(), tolower)) %>%
+  mutate(id = as.numeric(id)) 
+
+# combine four raters
+for_agree = full_join(copilot, adrian, by = 'id') %>%
+  full_join(katherine, by = 'id') %>%
+  full_join(gpt, by = 'id')
+
+# run Gwet's agreement in a loop
+gwet_results = differences = NULL
+for (t in 1:9) { # loop through nine complaint types
+  this_type = paste('type', t, sep = '')
+  res = rater_agree(for_agree, this_type)
+  gwet_results = bind_rows(gwet_results, res$stats)
+  differences = bind_rows(differences, res$differences)
+}
+# serious complaints
+res = rater_agree(for_agree, 'serious')
+gwet_results = bind_rows(gwet_results, res$stats)
+differences = bind_rows(differences, res$differences)
+```
+
+
+## Agreement in raters
+
+```{r plot, fig.width=9, fig.dpi=500}
+# include median in plot
+median = group_by(gwet_results, agree) %>%
+  summarise(med = median(coeff.val), type = 'type1') %>%
+  as.data.frame()
+# labels as defined in rater_agree function
+labels = c('Copilot & Adrian', 'Copilot & Katherine', 'Copilot & GPT', 'Adrian & Katherine', 'Adrian & GPT', 'Katherine & GPT')
+# colours
+my_colours <- paletteer::paletteer_d("ggprism::muted_rainbow", n = 10)
+my_shapes = c(18, 19, 17, 1, 19, 17, 1, 19, 17, 1, 19) # different shapes for some types and serious
+#
+plot = ggplot(
+  gwet_results,
+  aes(x = agree, y = coeff.val, col = type, pch = type)
+) +
+  geom_jitter(size = 4, width = 0.1, height = 0) + # avoid overlap
+  geom_text(
+    data = median,
+    aes(x = agree, y = med, label = '+'),
+    color = 'darkseagreen2',
+    size = 9
+  ) +
+  theme_bw() +
+  xlab(NULL) +
+  ylab('Gwet`s agreement') +
+  scale_x_discrete(breaks = 1:6, labels = labels, expand = 0.1) +
+  coord_flip() +
+  scale_shape_manual(NULL, values = my_shapes) +
+  scale_color_manual(NULL, values = my_colours)
+plot
+# export
+fname = 'figures/1_agree_v2.jpg'
+ggsave(
+  filename = fname,
+  plot = plot,
+  width = 6,
+  height = 4.25,
+  units = 'in',
+  dpi = 450
+)
+```
+
+We used Gwet's statistic to measure the agreement between raters. The data were a random sample of 30&nbsp;complaints.
+
+The green cross in the plot is the median agreement, which is also shown in the next table.
+
+There was a noticeable reduction in agreement for Copilot compared with all other three raters. 
+
+The lowest agreements were for type&nbsp;2 (rubbish not related to homelessness) and type&nbsp;5 (not long stay camping).
+
+#### Median agreement
+
+```{r median}
+tlabels = data.frame(agree = as.character(1:6), labels = labels)
+for_table = left_join(median, tlabels, by = 'agree') %>%
+  select(labels, med) %>%
+  rename('Median agreement' = 'med',
+         'Comparison' = 'labels')
+ftab = flextable(for_table) %>%
+  autofit() %>%
+  colformat_double(digits = 2)
+ftab
+```
+
+The median agreement was relatively high except for copilot.
+
+#### Median agreement by type
+
+```{r type_median}
+tmedian = group_by(gwet_results, type) %>%
+  summarise(med = median(coeff.val)) %>%
+  ungroup() %>%
+  as.data.frame()
+#
+for_table = rename(tmedian, 'Median agreement' = 'med',
+         'Type' = 'type')
+ftab = flextable(for_table) %>%
+  autofit() %>%
+  colformat_double(digits = 2)
+ftab
+```
+
+The complaint types with the lowest median agreement were 3 and 5.
+
+## Highlight differences
+
+#### Type 1 (people experiencing homelessness)
+
+```{r differences1}
+# 
+to_highlight = filter(differences, type == 'type1') %>%
+  select(-type)
+#
+complaint_text = mutate(complaint_text, id = as.numeric(id))
+to_table = left_join(to_highlight, complaint_text, by='id') %>%
+  unite('raters', c(copilot, adrian, katherine, gpt), sep = ',') %>%
+  select(issue, text, raters) %>%
+  rename('copilot, Adrian, Katherine, GPT' = 'raters')
+
+#
+ftab = flextable(to_table) %>%
+  fontsize(size = 9, part='all') %>%
+  width(j=1, width=1) %>%
+  width(j=2, width=5) %>%
+  theme_box()
+ftab
+
+```
+
+
+#### Type 3 (rubbish left behind)
+
+```{r differences3}
+# 
+to_highlight = filter(differences, type == 'type3') %>%
+  select(-type)
+#
+to_table = left_join(to_highlight, complaint_text, by='id') %>%
+  unite('raters', c(copilot, adrian, katherine, gpt), sep = ',') %>%
+  select(issue, text, raters) %>%
+  rename('copilot, Adrian, Katherine, GPT' = 'raters')
+#
+ftab = flextable(to_table) %>%
+  fontsize(size = 9, part='all') %>%
+  width(j=1, width=1) %>%
+  width(j=2, width=5) %>%
+  theme_box()
+ftab
+```
+
+Copilot did particularly badly here.
+
+#### Type 4 (long-stay camping)
+
+```{r differences4}
+# 
+to_highlight = filter(differences, type == 'type4') %>%
+  select(-type)
+#
+to_table = left_join(to_highlight, complaint_text, by='id') %>%
+  unite('raters', c(copilot, adrian, katherine, gpt), sep = ',') %>%
+  select(issue, text, raters) %>%
+  rename('copilot, Adrian, Katherine, GPT' = 'raters')
+#
+ftab = flextable(to_table) %>%
+  fontsize(size = 9, part='all') %>%
+  width(j=1, width=1) %>%
+  width(j=2, width=5) %>%
+  theme_box()
+ftab
+```
+
+Some disagreements were due to uncertainty between ticking type 4 and type 5 which are both concerned with camping.
+
+#### Type 5 (not long-stay camping)
+
+```{r differences5}
+# 
+to_highlight = filter(differences, type == 'type5') %>%
+  select(-type)
+#
+to_table = left_join(to_highlight, complaint_text, by='id') %>%
+  unite('raters', c(copilot, adrian, katherine, gpt), sep = ',') %>%
+  select(issue, text, raters) %>%
+  rename('copilot, Adrian, Katherine, GPT' = 'raters')
+#
+ftab = flextable(to_table) %>%
+  fontsize(size = 9, part='all') %>%
+  width(j=1, width=1) %>%
+  width(j=2, width=5) %>%
+  theme_box()
+ftab
+```
+
+#### Serious complaint
+
+```{r serious}
+# 
+to_highlight = filter(differences, type == 'serious') %>%
+  select(-type)
+#
+to_table = left_join(to_highlight, complaint_text, by='id') %>%
+  unite('raters', c(copilot, adrian, katherine, gpt), sep = ',') %>%
+  select(issue, text, raters) %>%
+  rename('copilot, Adrian, Katherine, GPT' = 'raters')
+
+#
+ftab = flextable(to_table) %>%
+  fontsize(size = 9, part='all') %>%
+  width(j=1, width=1) %>%
+  width(j=2, width=5) %>%
+  theme_box()
+ftab
+```
